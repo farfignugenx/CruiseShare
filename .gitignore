@@ -1,0 +1,20 @@
+# Python runtime artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Local virtual environment
+.venv/
+
+# Runtime logs and transient data
+*.log
+cruiseshare.log*
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Portable bundle outputs
+vendor/PORTABLE_MANIFEST.txt
