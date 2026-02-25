@@ -1,4 +1,4 @@
-# hotspot.ps1 — CruiseShare Hotspot Setup
+# hotspot.ps1 - CruiseShare Hotspot Setup
 # ============================================================
 # Configures and activates Windows 11 Mobile Hotspot for use
 # with the CruiseShare TTL normalizer.
@@ -10,7 +10,7 @@
 #   4. Enables IP routing so ICS can forward packets
 #   5. Reports the hotspot's IP so clients know where to connect
 #
-# Run as Administrator. Right-click → "Run with PowerShell"
+# Run as Administrator. Right-click -> "Run with PowerShell"
 # or execute from an elevated terminal.
 # ============================================================
 
@@ -19,7 +19,9 @@
 param(
     [string]$HotspotSSID     = "CruiseShare",
     [string]$HotspotPassword = "changeme99",   # Must be 8+ characters
-    [string]$Band            = "2.4"           # "2.4" or "5" — use 2.4 for max device compatibility
+    [string]$Band            = "2.4",          # "2.4" or "5" - use 2.4 for max device compatibility
+    [string]$AdapterName     = "",
+    [switch]$Interactive
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +44,74 @@ function Write-Warn([string]$msg) {
     Write-Host "[!] $msg" -ForegroundColor Red
 }
 
-# ─── Validate password length ────────────────────────────────────────────────
+function Select-ShipWifiAdapter {
+    param(
+        [string]$PreferredAdapterName,
+        [switch]$AllowPrompt
+    )
+
+    $wifiAdapters = Get-NetAdapter | Where-Object {
+        $_.PhysicalMediaType -eq "Native 802.11" -and $_.Status -eq "Up"
+    }
+
+    if (@($wifiAdapters).Count -eq 0) {
+        Write-Warn "No active Wi-Fi adapter found. Make sure you're connected to DCL-GUEST."
+        return $null
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($PreferredAdapterName)) {
+        $named = $wifiAdapters | Where-Object { $_.Name -eq $PreferredAdapterName } | Select-Object -First 1
+        if ($named) {
+            Write-OK "Using requested Wi-Fi adapter: '$($named.Name)'"
+            return $named
+        }
+        Write-Warn "Requested adapter '$PreferredAdapterName' not found among active Wi-Fi adapters."
+    }
+
+    # Prefer the Wi-Fi adapter currently used for default IPv4 routing.
+    $defaultRoute = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+        Where-Object { $_.State -eq "Alive" } |
+        Sort-Object -Property RouteMetric, InterfaceMetric |
+        Select-Object -First 1
+
+    if ($defaultRoute) {
+        $routeAdapter = $wifiAdapters | Where-Object { $_.ifIndex -eq $defaultRoute.InterfaceIndex } | Select-Object -First 1
+        if ($routeAdapter) {
+            Write-OK "Using default-route Wi-Fi adapter: '$($routeAdapter.Name)'"
+            return $routeAdapter
+        }
+    }
+
+    if (@($wifiAdapters).Count -eq 1) {
+        $single = @($wifiAdapters)[0]
+        Write-OK "Found Wi-Fi adapter: '$($single.Name)' - $($single.InterfaceDescription)"
+        return $single
+    }
+
+    if ($AllowPrompt) {
+        Write-Host "`n  Multiple Wi-Fi adapters found. Select the one connected to the ship:"
+        for ($i = 0; $i -lt @($wifiAdapters).Count; $i++) {
+            Write-Host "    [$i] $($wifiAdapters[$i].Name) - $($wifiAdapters[$i].InterfaceDescription)"
+        }
+        $rawSelection = Read-Host "  Enter number"
+        if ($rawSelection -match '^\d+$') {
+            $sel = [int]$rawSelection
+            if ($sel -ge 0 -and $sel -lt @($wifiAdapters).Count) {
+                $selected = @($wifiAdapters)[$sel]
+                Write-OK "Using selected adapter: '$($selected.Name)'"
+                return $selected
+            }
+        }
+        Write-Warn "Invalid selection. Falling back to deterministic adapter selection."
+    }
+
+    $fallback = @($wifiAdapters | Sort-Object -Property ifIndex | Select-Object -First 1)[0]
+    Write-Warn "Multiple active Wi-Fi adapters detected; defaulting to '$($fallback.Name)'."
+    Write-Host "    Tip: pass -AdapterName <exact name> for explicit selection."
+    return $fallback
+}
+
+# --- Validate password length ------------------------------------------------
 if ($HotspotPassword.Length -lt 8) {
     Write-Warn "Hotspot password must be at least 8 characters."
     exit 1
@@ -55,35 +124,19 @@ Write-Host "  Password : $HotspotPassword"
 Write-Host "  Band     : ${Band}GHz"
 Write-Host ""
 
-# ─── Step 1: Show network adapters ──────────────────────────────────────────
+# --- Step 1: Show network adapters ------------------------------------------
 Write-Step "Detecting network adapters..."
 $adapters = Get-NetAdapter | Where-Object { $_.Status -eq "Up" }
 $adapters | Format-Table Name, InterfaceDescription, MacAddress, LinkSpeed -AutoSize
 
-# ─── Step 2: Find the ship Wi-Fi adapter ────────────────────────────────────
+# --- Step 2: Find the ship Wi-Fi adapter ------------------------------------
 Write-Step "Looking for Wi-Fi adapter connected to ship network..."
-
-$wifiAdapters = Get-NetAdapter | Where-Object {
-    $_.PhysicalMediaType -eq "Native 802.11" -and $_.Status -eq "Up"
-}
-
-if ($wifiAdapters.Count -eq 0) {
-    Write-Warn "No active Wi-Fi adapter found. Make sure you're connected to DCL-GUEST."
+$shipAdapter = Select-ShipWifiAdapter -PreferredAdapterName $AdapterName -AllowPrompt:$Interactive
+if (-not $shipAdapter) {
     exit 1
-} elseif ($wifiAdapters.Count -eq 1) {
-    $shipAdapter = $wifiAdapters[0]
-    Write-OK "Found Wi-Fi adapter: '$($shipAdapter.Name)' — $($shipAdapter.InterfaceDescription)"
-} else {
-    Write-Host "`n  Multiple Wi-Fi adapters found. Select the one connected to the ship:"
-    for ($i = 0; $i -lt $wifiAdapters.Count; $i++) {
-        Write-Host "    [$i] $($wifiAdapters[$i].Name) — $($wifiAdapters[$i].InterfaceDescription)"
-    }
-    $sel = [int](Read-Host "  Enter number")
-    $shipAdapter = $wifiAdapters[$sel]
-    Write-OK "Using adapter: '$($shipAdapter.Name)'"
 }
 
-# ─── Step 3: Configure hotspot SSID and password via registry ───────────────
+# --- Step 3: Configure hotspot SSID and password via registry ---------------
 Write-Step "Configuring hotspot SSID and password..."
 
 # Windows stores hotspot config in the TetheringManager WinRT API.
@@ -102,14 +155,11 @@ Write-OK "Registry values written."
 try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
-    $networkTetheringManager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,
-        Windows.Networking.NetworkOperators,
-        ContentType = WindowsRuntime]
+    $networkTetheringManager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime]
+    $networkInfoType = [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
 
     # Get the profile for the Wi-Fi adapter
-    $profile = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringAccessPointConfiguration,
-        Windows.Networking.NetworkOperators,
-        ContentType = WindowsRuntime]::new()
+    $profile = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringAccessPointConfiguration,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime]::new()
     $profile.Ssid = $HotspotSSID
     $profile.Passphrase = $HotspotPassword
     # Band selection
@@ -119,12 +169,13 @@ try {
         $profile.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::TwoPointFourGigahertz
     }
 
-    $manager = $networkTetheringManager::CreateFromConnectionProfile(
-        [Windows.Networking.Connectivity.NetworkInformation,
-         Windows.Networking.Connectivity,
-         ContentType=WindowsRuntime]::GetConnectionProfiles() |
-            Where-Object { $_.NetworkAdapter.NetworkAdapterId -eq $shipAdapter.InterfaceGuid }
-    )
+    $connectionProfile = $networkInfoType::GetConnectionProfiles() |
+        Where-Object { $_.NetworkAdapter.NetworkAdapterId -eq $shipAdapter.InterfaceGuid } |
+        Select-Object -First 1
+    if (-not $connectionProfile) {
+        throw "Could not resolve a WinRT connection profile for adapter '$($shipAdapter.Name)'."
+    }
+    $manager = $networkTetheringManager::CreateFromConnectionProfile($connectionProfile)
 
     # Apply the configuration
     $asyncOp = $manager.ConfigureAccessPointAsync($profile)
@@ -133,10 +184,10 @@ try {
 
     Write-OK "WinRT hotspot configuration applied."
 } catch {
-    Write-Host "  (WinRT configuration skipped — registry values will apply on next hotspot start)" -ForegroundColor DarkGray
+    Write-Host "  (WinRT configuration skipped - registry values will apply on next hotspot start)" -ForegroundColor DarkGray
 }
 
-# ─── Step 4: Enable IP routing (required for ICS packet forwarding) ──────────
+# --- Step 4: Enable IP routing (required for ICS packet forwarding) ---------
 Write-Step "Enabling IP routing..."
 
 # Enable IPv4 forwarding in registry (persists across reboots)
@@ -148,7 +199,7 @@ Write-OK "IPv4 routing enabled in registry."
 netsh interface ipv4 set global forwarding=enabled | Out-Null
 Write-OK "IPv4 forwarding active (netsh)."
 
-# ─── Step 5: Start the Mobile Hotspot ───────────────────────────────────────
+# --- Step 5: Start the Mobile Hotspot ---------------------------------------
 Write-Step "Starting Mobile Hotspot..."
 
 # Method 1: netsh wlan hostednetwork (legacy but reliable)
@@ -158,12 +209,15 @@ Write-Step "Starting Mobile Hotspot..."
 $hotspotStarted = $false
 
 try {
-    $manager = $networkTetheringManager::CreateFromConnectionProfile(
-        [Windows.Networking.Connectivity.NetworkInformation,
-         Windows.Networking.Connectivity,
-         ContentType=WindowsRuntime]::GetConnectionProfiles() |
-            Where-Object { $_.NetworkAdapter.NetworkAdapterId -eq $shipAdapter.InterfaceGuid }
-    )
+    $networkTetheringManager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime]
+    $networkInfoType = [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
+    $connectionProfile = $networkInfoType::GetConnectionProfiles() |
+        Where-Object { $_.NetworkAdapter.NetworkAdapterId -eq $shipAdapter.InterfaceGuid } |
+        Select-Object -First 1
+    if (-not $connectionProfile) {
+        throw "Could not resolve a WinRT connection profile for adapter '$($shipAdapter.Name)'."
+    }
+    $manager = $networkTetheringManager::CreateFromConnectionProfile($connectionProfile)
     $asyncOp = $manager.StartTetheringAsync()
     $task = [System.WindowsRuntimeSystemExtensions]::AsTask($asyncOp)
     $task.Wait(15000) | Out-Null
@@ -189,12 +243,12 @@ if (-not $hotspotStarted) {
         $hotspotStarted = $true
     } else {
         Write-Warn "Could not start hotspot automatically."
-        Write-Host "  → Try: Settings → System → Mobile hotspot → toggle ON"
+        Write-Host "  -> Try: Settings -> System -> Mobile hotspot -> toggle ON"
         Write-Host "  Then re-run this script to confirm configuration."
     }
 }
 
-# ─── Step 6: Report hotspot IP ───────────────────────────────────────────────
+# --- Step 6: Report hotspot IP ----------------------------------------------
 Write-Step "Detecting hotspot adapter IP..."
 Start-Sleep -Seconds 2
 
@@ -204,7 +258,7 @@ $icsAdapter = Get-NetAdapter | Where-Object {
 
 if ($icsAdapter) {
     $icsIP = (Get-NetIPAddress -InterfaceAlias $icsAdapter.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
-    Write-OK "Hotspot adapter: '$($icsAdapter.Name)' — IP: $icsIP"
+    Write-OK "Hotspot adapter: '$($icsAdapter.Name)' - IP: $icsIP"
     Write-Host ""
     Write-Header "Ready!"
     Write-Host ""
@@ -220,7 +274,7 @@ if ($icsAdapter) {
     Write-Host "  Wait 10 seconds and try: Get-NetAdapter in PowerShell."
 }
 
-# ─── Step 7: Firewall — allow forwarded traffic ──────────────────────────────
+# --- Step 7: Firewall - allow forwarded traffic ------------------------------
 Write-Step "Configuring firewall for hotspot forwarding..."
 # Ensure Windows Firewall doesn't block ICS forwarded packets
 netsh advfirewall set allprofiles state on | Out-Null

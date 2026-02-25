@@ -12,7 +12,7 @@ title CruiseShare - Easy Launcher
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo [*] Requesting Administrator elevation...
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath ""%~f0"" -Verb RunAs"
     exit /b
 )
 

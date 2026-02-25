@@ -81,6 +81,7 @@ class CruiseShareGUI:
 
         self.output = scrolledtext.ScrolledText(main, wrap=tk.WORD, font=("Consolas", 10))
         self.output.pack(fill=tk.BOTH, expand=True)
+        self.output.configure(state=tk.DISABLED)
 
         footer = ttk.Frame(main)
         footer.pack(fill=tk.X, pady=(10, 0))
@@ -95,7 +96,7 @@ class CruiseShareGUI:
         self.output.configure(state=tk.NORMAL)
         self.output.insert(tk.END, text)
         self.output.see(tk.END)
-        self.output.configure(state=tk.NORMAL)
+        self.output.configure(state=tk.DISABLED)
 
     def _poll_output_queue(self):
         try:
@@ -179,6 +180,9 @@ class CruiseShareGUI:
         ]
 
         self.output_queue.put("\n[*] Starting CruiseShare normalizer...\n")
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
             self.active_process = subprocess.Popen(
                 cmd,
@@ -187,6 +191,7 @@ class CruiseShareGUI:
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
+                creationflags=creationflags,
             )
         except Exception as exc:
             self.output_queue.put(f"[!] Failed to start CruiseShare: {exc}\n")
@@ -207,7 +212,8 @@ class CruiseShareGUI:
         rc = self.active_process.wait()
 
         def update_ui():
-            self.output_queue.put(f"\n[+] CruiseShare exited with code {rc}.\n")
+            prefix = "[+]" if rc == 0 else "[!]"
+            self.output_queue.put(f"\n{prefix} CruiseShare exited with code {rc}.\n")
             self.active_process = None
             self.btn_stop.configure(state=tk.DISABLED)
             self.btn_start.configure(state=tk.NORMAL)
@@ -249,13 +255,36 @@ class CruiseShareGUI:
             return
 
         self.output_queue.put("\n[*] Stopping CruiseShare...\n")
+        sent_signal = False
         try:
-            self.active_process.send_signal(signal.SIGINT)
+            if os.name == "nt":
+                win_signal = getattr(signal, "CTRL_BREAK_EVENT", None)
+                if win_signal is not None:
+                    self.active_process.send_signal(win_signal)
+                    sent_signal = True
+            if not sent_signal:
+                self.active_process.send_signal(signal.SIGINT)
+                sent_signal = True
         except Exception:
             try:
                 self.active_process.terminate()
+                sent_signal = True
             except Exception as exc:
                 self.output_queue.put(f"[!] Failed to stop process cleanly: {exc}\n")
+
+        if sent_signal:
+            self.root.after(8000, self._force_stop_if_still_running)
+
+    def _force_stop_if_still_running(self):
+        proc = self.active_process
+        if proc is None or proc.poll() is not None:
+            return
+
+        self.output_queue.put("[!] Graceful stop timed out. Forcing process termination...\n")
+        try:
+            proc.terminate()
+        except Exception as exc:
+            self.output_queue.put(f"[!] Forced terminate failed: {exc}\n")
 
     def verify_ttl(self):
         cmd = [sys.executable, os.path.join(ROOT, "test_ttl.py"), "--live", "20"]
@@ -295,7 +324,9 @@ class CruiseShareGUI:
         self._run_blocking_command("Running diagnostics", cmd)
 
     def clear_output(self):
+        self.output.configure(state=tk.NORMAL)
         self.output.delete("1.0", tk.END)
+        self.output.configure(state=tk.DISABLED)
 
     def on_close(self):
         if self.active_process is not None and self.active_process.poll() is None:
@@ -305,6 +336,15 @@ class CruiseShareGUI:
             ):
                 return
             self.stop_normalizer()
+            self.status_var.set("Stopping CruiseShare before exit...")
+            self.root.after(200, self._close_when_stopped)
+            return
+        self.root.destroy()
+
+    def _close_when_stopped(self):
+        if self.active_process is not None and self.active_process.poll() is None:
+            self.root.after(200, self._close_when_stopped)
+            return
         self.root.destroy()
 
 

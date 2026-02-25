@@ -112,6 +112,16 @@ python cruiseshare.py [options]
   --verbose            Print per-packet debug info
 ```
 
+Hotspot setup script options:
+
+```
+powershell -ExecutionPolicy Bypass -File .\hotspot.ps1 [options]
+
+  -AdapterName NAME    Use a specific active Wi-Fi adapter (recommended on multi-adapter PCs)
+  -Interactive         Prompt to choose adapter instead of automatic routing-based selection
+  -Band 2.4|5          Preferred hotspot band (default: 2.4)
+```
+
 ---
 
 ## Troubleshooting
@@ -121,6 +131,11 @@ python cruiseshare.py [options]
 
 **WinDivert error on startup**
 → Must run as Administrator. Right-click launch.bat → Run as administrator.
+
+**Hotspot setup appears stuck in GUI**
+→ Update to latest version. `hotspot.ps1` now defaults to non-interactive adapter selection.
+  On complex systems, run manually with:
+  `powershell -ExecutionPolicy Bypass -File .\hotspot.ps1 -AdapterName "<Wi-Fi adapter name>"`
 
 **GUI does not open**
 → Run from terminal to see error details:
